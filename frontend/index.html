@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Small Cap Flow PRO</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<link href="https://cdn.jsdelivr.net/npm/tailwindcss@2/dist/tailwind.min.css" rel="stylesheet">
+<style>
+  :root { --bg: #0a0a0f; --card: #12121a; --border: #1f1f2e; --accent: #f97316; }
+  body { background: var(--bg); color: #e2e8f0; font-family: 'Inter', system-ui, sans-serif; margin: 0; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; }
+  .glow { box-shadow: 0 0 30px rgba(249,115,22,0.05); }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th { background: #0d0d14; padding: 8px 12px; text-align: left; font-weight: 600; color: #94a3b8; cursor: pointer; user-select: none; }
+  th:hover { color: #e2e8f0; }
+  td { padding: 6px 12px; border-bottom: 1px solid #1a1a24; }
+  tr:hover td { background: rgba(249,115,22,0.04); }
+  .mono { font-family: 'JetBrains Mono', monospace; }
+  .pos { color: #22c55e; } .neg { color: #ef4444; }
+  .btn { padding: 8px 16px; border-radius: 8px; font-weight: 600; cursor: pointer; border: none; }
+  .btn-primary { background: #f97316; color: white; }
+  .btn-primary:hover { background: #ea580c; }
+  .tab { padding: 6px 12px; border-radius: 8px; font-size: 12px; cursor: pointer; border: none; background: none; transition: all 0.15s; }
+  .tab.active { background: #f97316; color: white; }
+  .tag { display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 10px; margin: 1px; background: rgba(249,115,22,0.15); color: #f97316; }
+  select, input { background: #1a1a24; color: #e2e8f0; border: 1px solid #2a2a3a; border-radius: 8px; padding: 6px 10px; font-size: 12px; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect } = React;
+const API = 'http://localhost:9081';
+
+const fmt = (n) => n == null ? '-' : typeof n === 'number' ? n.toLocaleString(undefined, { maximumFractionDigits: 2 }) : n;
+
+const scoreColor = (score) => {
+  if (score >= 60) return '#ef4444';
+  if (score >= 50) return '#f97316';
+  if (score >= 40) return '#eab308';
+  if (score >= 25) return '#94a3b8';
+  if (score >= 10) return '#22c55e';
+  return '#06b6d4';
+};
+
+const signalColor = (sig) => ({
+  EXHAUSTION: '#ef4444', FOMO: '#f97316', BEARISH: '#ef4444',
+  AVOID: '#eab308', NEUTRAL: '#94a3b8',
+  ACCUMULATION: '#22c55e', VALUE: '#06b6d4', QUIET: '#475569',
+}[sig] || '#94a3b8');
+
+const tierColor = (t) => ({
+  PENNY: '#ef4444', MICRO: '#f97316', LOW: '#eab308', SWEET: '#22c55e', MID: '#94a3b8',
+}[t] || '#94a3b8');
+
+// ============ UPLOAD PANEL ============
+const UploadPanel = ({ onSuccess }) => {
+  const sources = [
+    { id: 'marketcap', name: 'Market CAP', color: '#22c55e' },
+    { id: 'unusualwhales', name: 'Unusual Whales', color: '#8b5cf6' },
+    { id: 'etrade', name: 'E*Trade', color: '#06b6d4' },
+  ];
+
+  const upload = async (sourceId, file) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    try {
+      const res = await fetch(`${API}/upload/${sourceId}`, { method: 'POST', body: fd });
+      const data = await res.json();
+      alert(JSON.stringify(data, null, 2));
+      onSuccess?.();
+    } catch (e) { alert('Upload failed: ' + e.message); }
+  };
+
+  return (
+    <div className="card glow p-6">
+      <h3 className="text-lg font-semibold mb-4">Upload Data</h3>
+      <div className="grid grid-cols-3 gap-4">
+        {sources.map(s => (
+          <label key={s.id} className="card p-4 cursor-pointer hover:border-orange-500/50 text-center">
+            <div className="font-semibold mb-2" style={{ color: s.color }}>{s.name}</div>
+            <input type="file" accept=".csv,.xlsx" className="hidden"
+              onChange={e => e.target.files[0] && upload(s.id, e.target.files[0])} />
+            <div className="text-xs text-gray-500">Click to upload CSV</div>
+          </label>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+// ============ LONG PICKS ============
+const LongPicks = ({ onSymbolClick }) => {
+  const [picks, setPicks] = useState([]);
+  const [date, setDate] = useState('');
+  const [sortCol, setSortCol] = useState('long_score');
+  const [sortDir, setSortDir] = useState('asc');
+
+  useEffect(() => {
+    fetch(`${API}/picks/long?limit=50`).then(r => r.json()).then(d => { setPicks(d.picks || []); setDate(d.date); }).catch(() => {});
+  }, []);
+
+  const sorted = [...picks].sort((a, b) => {
+    const av = a[sortCol] ?? 0, bv = b[sortCol] ?? 0;
+    return sortDir === 'asc' ? av - bv : bv - av;
+  });
+
+  const toggleSort = (col) => {
+    if (sortCol === col) setSortDir(d => d === 'asc' ? 'desc' : 'asc');
+    else { setSortCol(col); setSortDir('asc'); }
+  };
+
+  const Th = ({ k, children }) => (
+    <th onClick={() => toggleSort(k)} className={sortCol === k ? 'text-orange-400' : ''}>
+      {children} {sortCol === k ? (sortDir === 'asc' ? ' ^' : ' v') : ''}
+    </th>
+  );
+
+  return (
+    <div className="card glow p-6">
+      <div className="flex justify-between items-center mb-4">
+        <div>
+          <h2 className="text-xl font-bold" style={{ color: '#22c55e' }}>Long Picks - Best Entries</h2>
+          <p className="text-xs text-gray-500">Low score = ACCUMULATION = best entries. Stocks under $30. Date: {date}</p>
+        </div>
+        <span className="mono text-gray-400">{picks.length} picks</span>
+      </div>
+      <div className="overflow-auto max-h-[600px] rounded-xl border border-gray-800">
+        <table>
+          <thead>
+            <tr>
+              <Th k="symbol">Symbol</Th>
+              <Th k="price">Price</Th>
+              <th>Tier</th>
+              <Th k="long_score">Long</Th>
+              <Th k="short_score">Short</Th>
+              <th>Signal</th>
+              <Th k="premium_imbalance">PI</Th>
+              <Th k="delta_conviction">Delta</Th>
+              <Th k="volume_spike">Vol</Th>
+              <Th k="whales">Whales</Th>
+              <Th k="ppd_ratio">PPD</Th>
+              <th>Time</th>
+              <th>Play</th>
+              <th>Hold</th>
+              <th>Tags</th>
+            </tr>
+          </thead>
+          <tbody>
+            {sorted.map((p, i) => (
+              <tr key={i} onClick={() => onSymbolClick?.(p.symbol)} className="cursor-pointer">
+                <td className="font-bold text-cyan-400 mono">{p.symbol}</td>
+                <td className="mono">${p.price?.toFixed(2)}</td>
+                <td><span className="tag" style={{ color: tierColor(p.price_tier), background: tierColor(p.price_tier) + '20' }}>{p.price_tier}</span></td>
+                <td className="mono font-bold" style={{ color: scoreColor(p.long_score) }}>{p.long_score}</td>
+                <td className="mono" style={{ color: scoreColor(p.short_score) }}>{p.short_score}</td>
+                <td><span className="tag" style={{ color: signalColor(p.signal), background: signalColor(p.signal) + '20' }}>{p.signal}</span></td>
+                <td className={`mono ${p.premium_imbalance > 0 ? 'pos' : 'neg'}`}>{p.premium_imbalance?.toFixed(2)}</td>
+                <td className="mono">{p.delta_conviction?.toFixed(2)}</td>
+                <td className="mono">{p.volume_spike?.toFixed(1)}x</td>
+                <td className="mono">{p.whales}</td>
+                <td className="mono">{p.ppd_ratio?.toFixed(1)}</td>
+                <td className="text-xs">{p.time_bucket}</td>
+                <td className="text-xs">{p.play_type}</td>
+                <td className="text-xs">{p.hold_recommendation?.hold}</td>
+                <td>{(p.sim_tags || []).slice(0, 2).map((t, j) => <span key={j} className="tag">{t}</span>)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+};
+
+// ============ BOMBS ============
+const BombPanel = ({ onSymbolClick }) => {
+  const [bombs, setBombs] = useState([]);
+  useEffect(() => {
+    fetch(`${API}/bombs/scan`).then(r => r.json()).then(d => setBombs(d.bombs || [])).catch(() => {});
+  }, []);
+
+  return (
+    <div className="card glow p-6">
+      <h2 className="text-xl font-bold mb-4" style={{ color: '#f97316' }}>Bomb Scanner</h2>
+      <div className="overflow-auto max-h-[500px] rounded-xl border border-gray-800">
+        <table>
+          <thead><tr><th>Symbol</th><th>Price</th><th>Bomb Score</th><th>Category</th><th>PI</th><th>Delta</th><th>Vol</th><th>Whales</th><th>Signal</th></tr></thead>
+          <tbody>
+            {bombs.map((b, i) => (
+              <tr key={i} onClick={() => onSymbolClick?.(b.symbol)} className="cursor-pointer">
+                <td className="font-bold text-cyan-400 mono">{b.symbol}</td>
+                <td className="mono">${b.price?.toFixed(2)}</td>
+                <td className="mono font-bold text-orange-400">{b.bomb_score}</td>
+                <td><span className="tag">{b.category}</span></td>
+                <td className={`mono ${b.premium_imbalance > 0 ? 'pos' : 'neg'}`}>{b.premium_imbalance?.toFixed(2)}</td>
+                <td className="mono">{b.delta?.toFixed(2)}</td>
+                <td className="mono">{b.volume_spike?.toFixed(1)}x</td>
+                <td className="mono">{b.whales}</td>
+                <td><span className="tag" style={{ color: signalColor(b.signal) }}>{b.signal}</span></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+};
+
+// ============ JACKPOT ============
+const JackpotPanel = ({ onSymbolClick }) => {
+  const [jackpots, setJackpots] = useState([]);
+  useEffect(() => {
+    fetch(`${API}/jackpot`).then(r => r.json()).then(d => setJackpots(d.jackpots || [])).catch(() => {});
+  }, []);
+
+  if (!jackpots.length) return <div className="card glow p-6 text-gray-500 text-center">No jackpot patterns today. These are rare (less than 1% of days).</div>;
+
+  return (
+    <div className="card glow p-6 border-2 border-yellow-500/50">
+      <h2 className="text-xl font-bold mb-4 text-yellow-400">JACKPOT PATTERNS DETECTED!</h2>
+      <div className="grid grid-cols-3 gap-4">
+        {jackpots.map((j, i) => (
+          <div key={i} onClick={() => onSymbolClick?.(j.symbol)}
+            className="card p-4 border-2 border-yellow-500/30 cursor-pointer hover:scale-105 transition-transform">
+            <div className="text-2xl font-bold text-cyan-400">{j.symbol}</div>
+            <div className="tag mb-2" style={{ background: '#f59e0b30', color: '#f59e0b' }}>{j.pattern}</div>
+            <div className="text-xs space-y-1">
+              <div>Win Rate: <span className="mono pos font-bold">{j.win_rate}%</span></div>
+              <div>Avg Return: <span className="mono pos">+{j.avg_return}%</span></div>
+              <div>PI: <span className="mono">{j.metrics?.pi}</span></div>
+              <div>Delta: <span className="mono">{j.metrics?.delta}</span></div>
+            </div>
+            <div className="mt-2 text-sm font-bold text-yellow-400">{j.action}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+// ============ REGIME ============
+const RegimeBar = () => {
+  const [regime, setRegime] = useState(null);
+  useEffect(() => {
+    fetch(`${API}/regime`).then(r => r.json()).then(setRegime).catch(() => {});
+  }, []);
+
+  if (!regime) return null;
+  const colors = { EXTREME_OVERSOLD: '#22c55e', OVERSOLD: '#86efac', NEUTRAL: '#94a3b8', OVERBOUGHT: '#ef4444' };
+
+  return (
+    <div className="card p-4 flex items-center gap-6" style={{ borderLeft: `4px solid ${colors[regime.regime] || '#94a3b8'}` }}>
+      <div>
+        <span className="text-xs text-gray-500">Small Cap Regime</span>
+        <div className="text-lg font-bold" style={{ color: colors[regime.regime] }}>{regime.regime}</div>
+      </div>
+      <div className="mono text-sm">Breadth: <span className="font-bold">{regime.breadth}%</span></div>
+      <div className="mono text-sm">{regime.total_stocks} stocks</div>
+      <div className="text-xs text-gray-400 ml-auto">{regime.action}</div>
+    </div>
+  );
+};
+
+// ============ SYMBOL DETAIL ============
+const SymbolDetail = ({ symbol, onBack }) => {
+  const [data, setData] = useState(null);
+  useEffect(() => {
+    if (symbol) fetch(`${API}/symbol/${symbol}`).then(r => r.json()).then(setData).catch(() => {});
+  }, [symbol]);
+
+  if (!data) return <div className="text-gray-500">Loading {symbol}...</div>;
+
+  return (
+    <div className="space-y-4">
+      <button onClick={onBack} className="btn btn-primary">Back</button>
+      <div className="card glow p-6">
+        <div className="flex items-center gap-4 mb-4">
+          <span className="text-3xl font-bold text-cyan-400">{data.symbol}</span>
+          <span className="mono text-2xl">${data.price?.toFixed(2)}</span>
+          <span className="tag" style={{ color: tierColor(data.price_tier), background: tierColor(data.price_tier) + '20' }}>{data.price_tier}</span>
+          <span className="tag" style={{ color: signalColor(data.signal), background: signalColor(data.signal) + '20' }}>{data.signal}</span>
+        </div>
+        <div className="grid grid-cols-4 gap-4 text-sm">
+          <div><span className="text-gray-500">Long Score</span> <span className="mono font-bold" style={{ color: scoreColor(data.long_score) }}>{data.long_score}</span></div>
+          <div><span className="text-gray-500">Short Score</span> <span className="mono" style={{ color: scoreColor(data.short_score) }}>{data.short_score}</span></div>
+          <div><span className="text-gray-500">Time</span> <span className="mono">{data.time_bucket}</span></div>
+          <div><span className="text-gray-500">Play</span> <span className="mono">{data.play_type}</span></div>
+          <div><span className="text-gray-500">PI</span> <span className={`mono ${data.metrics.premium_imbalance > 0 ? 'pos' : 'neg'}`}>{data.metrics.premium_imbalance}</span></div>
+          <div><span className="text-gray-500">Delta</span> <span className="mono">{data.metrics.delta_conviction}</span></div>
+          <div><span className="text-gray-500">PPD</span> <span className="mono">{data.metrics.ppd_ratio}</span></div>
+          <div><span className="text-gray-500">DPG</span> <span className="mono">{data.metrics.dpg_ratio}</span></div>
+          <div><span className="text-gray-500">Whales</span> <span className="mono">{data.whales.count}</span></div>
+          <div><span className="text-gray-500">Whale Prem</span> <span className="mono">${fmt(data.whales.total_premium)}</span></div>
+          <div><span className="text-gray-500">Bull%</span> <span className="mono">{data.whales.bullish_pct}%</span></div>
+          <div><span className="text-gray-500">Hold</span> <span className="mono text-orange-400">{data.hold_recommendation?.hold}</span></div>
+        </div>
+        <div className="mt-3">
+          {(data.sim_tags || []).map((t, i) => <span key={i} className="tag mr-1">{t}</span>)}
+        </div>
+        {data.hold_recommendation && (
+          <div className="mt-3 text-xs text-gray-400">
+            Hold reason: {data.hold_recommendation.reason} (edge: {data.hold_recommendation.edge > 0 ? '+' : ''}{data.hold_recommendation.edge}%)
+          </div>
+        )}
+      </div>
+      {data.history?.length > 0 && (
+        <div className="card glow p-6">
+          <h3 className="font-semibold mb-3">Score History (Last 30 Days)</h3>
+          <div className="overflow-auto max-h-[300px] rounded-xl border border-gray-800">
+            <table>
+              <thead><tr><th>Date</th><th>Price</th><th>Long</th><th>Short</th><th>Signal</th><th>PI</th><th>Delta</th><th>Vol</th><th>Whales</th></tr></thead>
+              <tbody>
+                {data.history.map((h, i) => (
+                  <tr key={i}>
+                    <td className="mono text-xs">{h.upload_date}</td>
+                    <td className="mono">${h.price?.toFixed(2)}</td>
+                    <td className="mono" style={{ color: scoreColor(h.long_score) }}>{h.long_score?.toFixed(0)}</td>
+                    <td className="mono" style={{ color: scoreColor(h.short_score) }}>{h.short_score?.toFixed(0)}</td>
+                    <td><span className="tag" style={{ color: signalColor(h.signal) }}>{h.signal}</span></td>
+                    <td className={`mono ${(h.premium_imbalance || 0) > 0 ? 'pos' : 'neg'}`}>{h.premium_imbalance?.toFixed(2)}</td>
+                    <td className="mono">{h.delta_conviction?.toFixed(2)}</td>
+                    <td className="mono">{h.volume_spike?.toFixed(1)}x</td>
+                    <td className="mono">{h.uw_whale_count || 0}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+// ============ APP ============
+const App = () => {
+  const [tab, setTab] = useState('picks');
+  const [selectedSymbol, setSelectedSymbol] = useState(null);
+
+  const handleSymbolClick = (sym) => { setSelectedSymbol(sym); setTab('symbol'); };
+
+  return (
+    <div className="min-h-screen">
+      <header className="border-b border-gray-800 bg-black/95 sticky top-0 z-50">
+        <div className="max-w-[1400px] mx-auto px-6 py-3 flex items-center gap-4">
+          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-orange-500 to-red-500 flex items-center justify-center text-xl">$</div>
+          <div>
+            <h1 className="text-xl font-bold text-orange-400">Small Cap Flow PRO</h1>
+            <p className="text-xs text-gray-500">Stocks under $30</p>
+          </div>
+          <div className="flex items-center gap-1 ml-8">
+            {['picks', 'bombs', 'jackpot', 'short', 'upload'].map(t => (
+              <button key={t} onClick={() => { setTab(t); setSelectedSymbol(null); }}
+                className={`tab ${tab === t ? 'active' : 'text-gray-500'}`}>
+                {t === 'picks' && 'Long Picks'}
+                {t === 'bombs' && 'Bombs'}
+                {t === 'jackpot' && 'Jackpot'}
+                {t === 'short' && 'Short'}
+                {t === 'upload' && 'Upload'}
+              </button>
+            ))}
+          </div>
+        </div>
+      </header>
+      <main className="max-w-[1400px] mx-auto px-6 py-6 space-y-6">
+        <RegimeBar />
+        {tab === 'picks' && <LongPicks onSymbolClick={handleSymbolClick} />}
+        {tab === 'bombs' && <BombPanel onSymbolClick={handleSymbolClick} />}
+        {tab === 'jackpot' && <JackpotPanel onSymbolClick={handleSymbolClick} />}
+        {tab === 'short' && (
+          <div className="card glow p-6">
+            <h2 className="text-xl font-bold mb-4 text-red-400">Short / Fade Picks</h2>
+            <p className="text-xs text-gray-500 mb-4">Stocks showing exhaustion signals - fade these</p>
+            <ShortPicks onSymbolClick={handleSymbolClick} />
+          </div>
+        )}
+        {tab === 'upload' && <UploadPanel onSuccess={() => setTab('picks')} />}
+        {tab === 'symbol' && <SymbolDetail symbol={selectedSymbol} onBack={() => { setSelectedSymbol(null); setTab('picks'); }} />}
+      </main>
+    </div>
+  );
+};
+
+const ShortPicks = ({ onSymbolClick }) => {
+  const [picks, setPicks] = useState([]);
+  useEffect(() => {
+    fetch(`${API}/picks/short?limit=20`).then(r => r.json()).then(d => setPicks(d.picks || [])).catch(() => {});
+  }, []);
+
+  return (
+    <div className="overflow-auto max-h-[500px] rounded-xl border border-gray-800">
+      <table>
+        <thead><tr><th>Symbol</th><th>Price</th><th>Short Score</th><th>Signal</th><th>PI</th><th>Delta</th><th>Vol</th><th>Whales</th></tr></thead>
+        <tbody>
+          {picks.map((p, i) => (
+            <tr key={i} onClick={() => onSymbolClick?.(p.symbol)} className="cursor-pointer">
+              <td className="font-bold text-red-400 mono">{p.symbol}</td>
+              <td className="mono">${p.price?.toFixed(2)}</td>
+              <td className="mono font-bold text-red-400">{p.short_score}</td>
+              <td><span className="tag" style={{ color: signalColor(p.signal) }}>{p.signal}</span></td>
+              <td className={`mono ${p.premium_imbalance > 0 ? 'pos' : 'neg'}`}>{p.premium_imbalance?.toFixed(2)}</td>
+              <td className="mono">{p.delta_conviction?.toFixed(2)}</td>
+              <td className="mono">{p.volume_spike?.toFixed(1)}x</td>
+              <td className="mono">{p.whales}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+};
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
